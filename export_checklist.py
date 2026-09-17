@@ -3,8 +3,8 @@ Export the FAIRe checklist as a CSV you can import onto the checklist tab
 of an existing Google Sheet.
 
 Usage (from the project root):
-    python export_checklist.py FAIRe_NOAA_checklist_v1.0.3.xlsx
-    python export_checklist.py FAIRe_checklist_v1.0.3.xlsx
+    python export_checklist.py input/FAIRe_NOAA_checklist_v1.0.2.xlsx
+    python export_checklist.py input/FAIRe_checklist_v1.0.2.xlsx
 """
 
 import argparse

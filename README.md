@@ -140,7 +140,7 @@ Follow the instructions below to add a **FAIReSheets Tools** menu to your Google
 Put the new checklist `.xlsx` in `input/`, then export it to CSV:
 
 ```bash
-python export_checklist.py FAIRe_NOAA_checklist_v1.0.3.xlsx
+python export_checklist.py input/FAIRe_NOAA_checklist_v1.0.2.xlsx
 ```
 
 That writes `input/checklist.csv` (same table as the `checklist` tab FAIReSheets generates).
