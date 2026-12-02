@@ -133,7 +133,7 @@ When you run FAIReSheets for the first time, the following will happen:
   <img src="src/helpers/google_apps_script_logo.png" alt="Google Apps Script" width="96">
 </div>
 
-Follow the instructions below to add a **FAIReSheets Tools** menu to your Google Sheets page. It covers TSV download (needed for [Ocean DNA Explorer](https://www.oceandnaexplorer.org/) and [edna2obis](https://github.com/aomlomics/edna2obis)), reordering columns or fields, duplicate checks, and checklist updates (notes, dropdowns, colors, and new fields).
+Follow the instructions below to add a **FAIReSheets Tools** menu to your Google Sheets page. It covers TSV download (needed for [Ocean DNA Explorer](https://www.oceandnaexplorer.org/) and [edna2obis](https://github.com/aomlomics/edna2obis)), reordering columns or fields, duplicate checks, a map of selected samples, and checklist updates (notes, dropdowns, colors, and new fields).
 
 ### Updating the `checklist` tab on an existing Google Sheet
 
@@ -182,6 +182,12 @@ Google may ask you to authorize the script the first time you run a tool.
 <div align="left">
   <img src="src/helpers/fairesheets_tools_options_screenshot.png" alt="FAIReSheets Tools menu options" width="480">
 </div>
+
+#### Show selected samples on a map
+
+Select the sample rows you want to see, then **FAIReSheets Tools → Show selected samples on a map**. The dialog tells you how many of those rows have coordinates. **Open map in a new tab** plots them. Ocean bathymetry is the default layer, and you can switch to a street map.
+
+The sheet needs `decimalLatitude` and `decimalLongitude` columns. On wide sheets such as `sampleMetadata`, those names are the headers on row 3. Markers are labeled with `samp_name` when that column exists. Rows with a blank coordinate are skipped.
 
 #### Change column or field order
 
@@ -395,6 +401,7 @@ function onOpen() {
       .addItem('Standardize font across sheets', 'standardizeFontAcrossAllSheets')
       .addItem('Reorder terms based on Apps Script lists', 'reorderMetadataSheets')
       .addItem('Check / Recheck for duplicate samp_names and lib_ids', 'highlightDuplicates')
+      .addItem('Show selected samples on a map', 'showSamplesOnMap')
       .addItem('Update term_name descriptions from checklist', 'updateFieldDescriptionsFromChecklist')
       .addItem('Update dropdown values from checklist', 'updateDropdownsFromChecklist')
       .addItem('Update requirement and section colors from checklist', 'updateRequirementColorsFromChecklist')
@@ -1768,6 +1775,113 @@ function highlightDuplicates() {
       ? "No duplicates found. Run again after edits to refresh highlights."
       : `Highlighted ${totalDuplicates} duplicate cell(s). Run again after fixes to refresh highlights.`;
   showInfoPopup_("Check / Recheck duplicates", reportToHtml_(msg));
+}
+
+function showSamplesOnMap() {
+  const found = selectedSamplesForMap_();
+  if (found.error) {
+    showInfoPopup_("Sample map", "<p>" + escapeHtml_(found.error) + "</p>");
+    return;
+  }
+  SpreadsheetApp.getUi().showModalDialog(
+    HtmlService.createHtmlOutput(mapLauncherHtml_(found.samples)).setWidth(420).setHeight(200),
+    "Sample map"
+  );
+}
+
+function selectedSamplesForMap_() {
+  const sheet = SpreadsheetApp.getActiveSheet();
+  if (REFERENCE_SHEETS.indexOf(sheet.getName()) !== -1) {
+    return { error: "Select rows on a data sheet, such as sampleMetadata." };
+  }
+  const headerRow = isWideMetadataSheetLayout_(sheet) ? 3 : 1;
+  const lastCol = sheet.getLastColumn();
+  if (lastCol < 1) return { error: "This sheet has no columns." };
+
+  const headers = sheet.getRange(headerRow, 1, 1, lastCol).getValues()[0]
+    .map(h => String(h || "").trim());
+  const latCol = headers.indexOf("decimalLatitude");
+  const lngCol = headers.indexOf("decimalLongitude");
+  if (latCol < 0 || lngCol < 0) {
+    return { error: "This sheet needs decimalLatitude and decimalLongitude columns." };
+  }
+
+  const rangeList = sheet.getActiveRangeList();
+  if (!rangeList) return { error: "Select one or more sample rows first." };
+  const wanted = {};
+  rangeList.getRanges().forEach(range => {
+    for (let r = Math.max(range.getRow(), headerRow + 1); r <= range.getLastRow(); r++) wanted[r] = true;
+  });
+  const rows = Object.keys(wanted).map(Number).sort((a, b) => a - b);
+  if (!rows.length) return { error: "Select sample rows below the header." };
+
+  const nameCol = headers.indexOf("samp_name");
+  const block = sheet.getRange(rows[0], 1, rows[rows.length - 1] - rows[0] + 1, lastCol).getValues();
+  const samples = [];
+  rows.forEach(rowNum => {
+    const row = block[rowNum - rows[0]];
+    const latText = String(row[latCol] == null ? "" : row[latCol]).trim();
+    const lngText = String(row[lngCol] == null ? "" : row[lngCol]).trim();
+    const lat = Number(latText);
+    const lng = Number(lngText);
+    if (!latText || !lngText || !isFinite(lat) || !isFinite(lng)) return;
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+    const name = nameCol >= 0 ? String(row[nameCol] == null ? "" : row[nameCol]).trim() : "";
+    samples.push({ label: name || ("Row " + rowNum), lat: lat, lng: lng, row: rowNum });
+  });
+  if (!samples.length) {
+    return { error: "None of the selected rows have numeric decimalLatitude and decimalLongitude values." };
+  }
+  return { samples: samples };
+}
+
+function mapLauncherHtml_(samples) {
+  const n = samples.length;
+  const data = JSON.stringify(JSON.stringify(samples).replace(/</g, "\\u003c"));
+  return `<!DOCTYPE html><html><head><style>
+body{margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#202124;}
+.wrap{padding:18px 20px;}
+p{margin:0 0 12px;}
+button{font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:600;padding:8px 18px;border-radius:4px;cursor:pointer;background:#174ea6;border:1px solid #174ea6;color:#fff;}
+#msg{margin-top:12px;color:#b3261e;font-size:13px;}
+</style></head><body><div class="wrap">
+<p>${n} selected sample${n === 1 ? "" : "s"} with coordinates.</p>
+<button type="button" id="go">Open map in a new tab</button>
+<p id="msg"></p>
+</div><script>
+var payload = ${data};
+document.getElementById("go").onclick = function() {
+  var w = window.open("", "_blank");
+  if (!w) {
+    document.getElementById("msg").textContent = "The browser blocked the tab. Allow popups for this sheet, then click again.";
+    return;
+  }
+  var closeTag = "<" + "/script>";
+  var page = [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sample map</title>',
+    '<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>',
+    '<style>html,body,#map{height:100%;margin:0}</style></head><body><div id="map"></div>',
+    '<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js">' + closeTag,
+    '<script>var samples = ' + payload + ';',
+    'function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}',
+    'var ocean=L.tileLayer("https://services.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}",{attribution:"Tiles (c) Esri"});',
+    'var streets=L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"(c) OpenStreetMap"});',
+    'var map=L.map("map",{layers:[ocean]});',
+    'L.control.layers({"Ocean bathymetry":ocean,"Street map":streets}).addTo(map);',
+    'var bounds=[];',
+    'samples.forEach(function(s){',
+    'var m=L.circleMarker([s.lat,s.lng],{radius:7,color:"#7f0000",weight:2,fillColor:"#ff3b30",fillOpacity:.9}).addTo(map);',
+    'm.bindPopup("<b>"+esc(s.label)+"</b><br>Row "+s.row+"<br>"+s.lat+", "+s.lng);',
+    'bounds.push([s.lat,s.lng]);});',
+    'if(bounds.length===1)map.setView(bounds[0],8);else map.fitBounds(bounds,{padding:[24,24]});',
+    closeTag + "</body></html>"
+  ].join("");
+  w.document.open();
+  w.document.write(page);
+  w.document.close();
+  google.script.host.close();
+};
+</script></body></html>`;
 }
 ```
 
