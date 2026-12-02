@@ -133,7 +133,7 @@ When you run FAIReSheets for the first time, the following will happen:
   <img src="src/helpers/google_apps_script_logo.png" alt="Google Apps Script" width="96">
 </div>
 
-Follow the instructions below to add a **FAIReSheets Tools** menu to your Google Sheets page. It covers TSV download (needed for [Ocean DNA Explorer](https://www.oceandnaexplorer.org/) and [edna2obis](https://github.com/aomlomics/edna2obis)), reordering columns or fields, duplicate checks, a map of selected samples, and checklist updates (notes, dropdowns, colors, and new fields).
+Follow the instructions below to add a **FAIReSheets Tools** menu to your Google Sheets page. It covers TSV download (needed for [Ocean DNA Explorer](https://www.oceandnaexplorer.org/) and [edna2obis](https://github.com/aomlomics/edna2obis)), reordering columns or fields, duplicate checks, a map of samples, and checklist updates (notes, dropdowns, colors, and new fields).
 
 ### Updating the `checklist` tab on an existing Google Sheet
 
@@ -183,11 +183,11 @@ Google may ask you to authorize the script the first time you run a tool.
   <img src="src/helpers/fairesheets_tools_options_screenshot.png" alt="FAIReSheets Tools menu options" width="480">
 </div>
 
-#### Show selected samples on a map
+#### Show samples on a map
 
-Select the sample rows you want to see, then **FAIReSheets Tools → Show selected samples on a map**. The dialog tells you how many of those rows have coordinates. **Open map in a new tab** plots them. Ocean bathymetry is the default layer, and you can switch to a street map.
+**FAIReSheets Tools → Show samples on a map**. You do not select rows or columns. The script opens `sampleMetadata`, finds the cell whose value is `samp_name`, and treats that row as the header. Every row under that header is a sample. The dialog tells you how many of those rows have coordinates. **Open map in a new tab** plots them. Ocean bathymetry is the default layer, and you can switch to a street map.
 
-The sheet needs `decimalLatitude` and `decimalLongitude` columns. On wide sheets such as `sampleMetadata`, those names are the headers on row 3. Markers are labeled with `samp_name` when that column exists. Rows with a blank coordinate are skipped.
+`decimalLatitude` and `decimalLongitude` have to be on that same header row. Markers are labeled with `samp_name`. Rows with a blank or non-numeric coordinate are skipped.
 
 #### Change column or field order
 
@@ -401,7 +401,7 @@ function onOpen() {
       .addItem('Standardize font across sheets', 'standardizeFontAcrossAllSheets')
       .addItem('Reorder terms based on Apps Script lists', 'reorderMetadataSheets')
       .addItem('Check / Recheck for duplicate samp_names and lib_ids', 'highlightDuplicates')
-      .addItem('Show selected samples on a map', 'showSamplesOnMap')
+      .addItem('Show samples on a map', 'showSamplesOnMap')
       .addItem('Update term_name descriptions from checklist', 'updateFieldDescriptionsFromChecklist')
       .addItem('Update dropdown values from checklist', 'updateDropdownsFromChecklist')
       .addItem('Update requirement and section colors from checklist', 'updateRequirementColorsFromChecklist')
@@ -1778,7 +1778,7 @@ function highlightDuplicates() {
 }
 
 function showSamplesOnMap() {
-  const found = selectedSamplesForMap_();
+  const found = samplesForMap_();
   if (found.error) {
     showInfoPopup_("Sample map", "<p>" + escapeHtml_(found.error) + "</p>");
     return;
@@ -1789,48 +1789,55 @@ function showSamplesOnMap() {
   );
 }
 
-function selectedSamplesForMap_() {
-  const sheet = SpreadsheetApp.getActiveSheet();
-  if (REFERENCE_SHEETS.indexOf(sheet.getName()) !== -1) {
-    return { error: "Select rows on a data sheet, such as sampleMetadata." };
-  }
-  const headerRow = isWideMetadataSheetLayout_(sheet) ? 3 : 1;
-  const lastCol = sheet.getLastColumn();
-  if (lastCol < 1) return { error: "This sheet has no columns." };
+function samplesForMap_() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("sampleMetadata");
+  if (!sheet) return { error: "Could not find a sheet named sampleMetadata." };
 
-  const headers = sheet.getRange(headerRow, 1, 1, lastCol).getValues()[0]
-    .map(h => String(h || "").trim());
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+  if (lastRow < 1 || lastCol < 1) return { error: "sampleMetadata has no data." };
+
+  const values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+
+  // The header is the row that contains a cell equal to samp_name. Values start on the next row.
+  // Only the top of the sheet is searched, so a later sample named "samp_name" is not treated as the header.
+  let headerIndex = -1;
+  let nameCol = -1;
+  const headerScanLimit = Math.min(values.length, 20);
+  for (let r = 0; r < headerScanLimit; r++) {
+    for (let c = 0; c < values[r].length; c++) {
+      if (String(values[r][c] || "").trim() === "samp_name") {
+        headerIndex = r;
+        nameCol = c;
+        break;
+      }
+    }
+    if (headerIndex >= 0) break;
+  }
+  if (headerIndex < 0) return { error: "Could not find a samp_name column on sampleMetadata." };
+
+  const headers = values[headerIndex].map(h => String(h || "").trim());
   const latCol = headers.indexOf("decimalLatitude");
   const lngCol = headers.indexOf("decimalLongitude");
   if (latCol < 0 || lngCol < 0) {
-    return { error: "This sheet needs decimalLatitude and decimalLongitude columns." };
+    return { error: "sampleMetadata needs decimalLatitude and decimalLongitude columns on the samp_name header row." };
   }
 
-  const rangeList = sheet.getActiveRangeList();
-  if (!rangeList) return { error: "Select one or more sample rows first." };
-  const wanted = {};
-  rangeList.getRanges().forEach(range => {
-    for (let r = Math.max(range.getRow(), headerRow + 1); r <= range.getLastRow(); r++) wanted[r] = true;
-  });
-  const rows = Object.keys(wanted).map(Number).sort((a, b) => a - b);
-  if (!rows.length) return { error: "Select sample rows below the header." };
-
-  const nameCol = headers.indexOf("samp_name");
-  const block = sheet.getRange(rows[0], 1, rows[rows.length - 1] - rows[0] + 1, lastCol).getValues();
   const samples = [];
-  rows.forEach(rowNum => {
-    const row = block[rowNum - rows[0]];
+  for (let r = headerIndex + 1; r < values.length; r++) {
+    const row = values[r];
     const latText = String(row[latCol] == null ? "" : row[latCol]).trim();
     const lngText = String(row[lngCol] == null ? "" : row[lngCol]).trim();
     const lat = Number(latText);
     const lng = Number(lngText);
-    if (!latText || !lngText || !isFinite(lat) || !isFinite(lng)) return;
-    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
-    const name = nameCol >= 0 ? String(row[nameCol] == null ? "" : row[nameCol]).trim() : "";
+    if (!latText || !lngText || !isFinite(lat) || !isFinite(lng)) continue;
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+    const name = String(row[nameCol] == null ? "" : row[nameCol]).trim();
+    const rowNum = r + 1;
     samples.push({ label: name || ("Row " + rowNum), lat: lat, lng: lng, row: rowNum });
-  });
+  }
   if (!samples.length) {
-    return { error: "None of the selected rows have numeric decimalLatitude and decimalLongitude values." };
+    return { error: "No sampleMetadata rows have numeric decimalLatitude and decimalLongitude values." };
   }
   return { samples: samples };
 }
@@ -1845,7 +1852,7 @@ p{margin:0 0 12px;}
 button{font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:600;padding:8px 18px;border-radius:4px;cursor:pointer;background:#174ea6;border:1px solid #174ea6;color:#fff;}
 #msg{margin-top:12px;color:#b3261e;font-size:13px;}
 </style></head><body><div class="wrap">
-<p>${n} selected sample${n === 1 ? "" : "s"} with coordinates.</p>
+<p>${n} sample${n === 1 ? "" : "s"} with coordinates.</p>
 <button type="button" id="go">Open map in a new tab</button>
 <p id="msg"></p>
 </div><script>
