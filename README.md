@@ -219,6 +219,8 @@ If you already approved the broader prompt, revoke that grant under [Google Acco
   <img src="src/helpers/fairesheets_tools_options_screenshot.png" alt="FAIReSheets Tools menu options" width="480">
 </div>
 
+A line splits the menu into three groups: review and export (map, duplicate check, TSV download), sheet layout (reorder, font), and checklist updates (apply all, then each update on its own).
+
 #### Show samples on a map
 
 **FAIReSheets Tools → Show samples on a map**. You do not select rows or columns. The script opens `sampleMetadata`, finds the cell whose value is `samp_name`, and treats that row as the header. Every row under that header is a sample. The dialog tells you how many of those rows have coordinates. **Open map in a new tab** plots them. Ocean bathymetry is the default layer, and you can switch to a street map.
@@ -440,16 +442,18 @@ function appendMissingFieldsNow() {
 function onOpen() {
   SpreadsheetApp.getUi()
       .createMenu('FAIReSheets Tools')
-      .addItem('Download sheets as TSVs', 'exportSheetsAsTsv')
-      .addItem('Standardize font across sheets', 'standardizeFontAcrossAllSheets')
-      .addItem('Reorder terms based on Apps Script lists', 'reorderMetadataSheets')
-      .addItem('Check / Recheck for duplicate samp_names and lib_ids', 'highlightDuplicates')
       .addItem('Show samples on a map', 'showSamplesOnMap')
+      .addItem('Check / Recheck for duplicate samp_names and lib_ids', 'highlightDuplicates')
+      .addItem('Download sheets as TSVs', 'exportSheetsAsTsv')
+      .addSeparator()
+      .addItem('Reorder terms based on Apps Script lists', 'reorderMetadataSheets')
+      .addItem('Standardize font across sheets', 'standardizeFontAcrossAllSheets')
+      .addSeparator()
+      .addItem('Apply all checklist updates', 'applyChecklist')
       .addItem('Update term_name descriptions from checklist', 'updateFieldDescriptionsFromChecklist')
       .addItem('Update dropdown values from checklist', 'updateDropdownsFromChecklist')
       .addItem('Update requirement and section colors from checklist', 'updateRequirementColorsFromChecklist')
       .addItem('Update sheets with new fields from checklist', 'appendMissingFieldsFromChecklist')
-      .addItem('Apply all checklist updates', 'applyChecklist')
       .addToUi();
   standardizeFontAcrossAllSheetsOnce_();
 }
