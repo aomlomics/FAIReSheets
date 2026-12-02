@@ -120,6 +120,10 @@ When you run FAIReSheets for the first time, the following will happen:
   - **Solution**: Run FAIReSheets using the FAIRe-NOAA format.
 - **Problem**: I don't see the **FAIReSheets Tools** menu on Google Sheets after saving the Google Apps Script.
   - **Solution**: Make sure you close and reopen the Google Sheet and the menu tab will appear
+- **Problem**: **Download sheets as TSVs** says this download needs one setup step.
+  - **Solution**: Follow the steps in that dialog. They are the same as step 5 under Adding the Google Apps Script: paste the `appsscript.json` manifest, save, and run the download again. The other tools work without that file.
+- **Problem**: The Apps Script authorization screen asks for all of my Google Drive files.
+  - **Solution**: Paste the `appsscript.json` manifest from the Apps Script section, save it, and run the tool again. If you already approved the broader prompt, revoke it under Google Account → Security → Third-party access, then authorize again.
 - **Problem**: Will the Apps Script functions that edit the templates delete data if the sheet is filled in?
   - **Solution**: No, they are designed to restructure your templates WITH or WITHOUT data. 
 - **Problem**: Will the Apps Script functions only execute after a confirmation?
@@ -167,15 +171,47 @@ The Apps Script reads this tab for checklist updates (notes, dropdowns, colors, 
 
 1. Open your Google Sheet.
 2. **Extensions → Apps Script**.
-3. Delete any existing code. Copy the **full** script below, starting at `const REFERENCE_SHEETS`.
+3. Delete any existing code. Copy the **full** script below, starting at the `@OnlyCurrentDoc` comment.
 4. Save (**File → Save**, or the disk icon).
-5. **CLOSE the Google Sheet and reopen it.** You will see a FAIReSheets Tools tab appear on your browser:
+5. For **Download sheets as TSVs**, paste the manifest below into `appsscript.json`. The other tools work if you skip this. If you do skip it, that menu item stops and shows these same steps:
+   1. In the Apps Script editor, open **Project Settings** (the gear).
+   2. Check **Show "appsscript.json" manifest file in editor**.
+   3. Open **Editor**, then `appsscript.json`. Replace its contents with the manifest below. If the old file already had a `timeZone` value, keep that value.
+   4. Save, then run **Download sheets as TSVs** again.
+6. **CLOSE the Google Sheet and reopen it.** You will see a FAIReSheets Tools tab appear on your browser:
 
 <div align="left">
   <img src="src/helpers/fairesheets_tools_menu_screenshot.png" alt="FAIReSheets Tools menu in Google Sheets" width="640">
 </div>
 
-Google may ask you to authorize the script the first time you run a tool.
+The first time you run a tool, Google asks you to authorize the script. The prompt should be limited to this spreadsheet, dialogs inside it, your email address (the README modification log), and Drive files this script creates (the TSV folder). It should not ask to see, edit, or delete all of your Google Drive files. If it does, `appsscript.json` was not saved.
+
+If you already approved the broader prompt, revoke that grant under [Google Account → Security → Third-party access](https://myaccount.google.com/connections), then run the tool again.
+
+```json
+{
+  "timeZone": "America/New_York",
+  "dependencies": {
+    "enabledAdvancedServices": [
+      {
+        "userSymbol": "Drive",
+        "version": "v3",
+        "serviceId": "drive"
+      }
+    ]
+  },
+  "exceptionLogging": "STACKDRIVER",
+  "runtimeVersion": "V8",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/spreadsheets.currentonly",
+    "https://www.googleapis.com/auth/script.container.ui",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/drive.file"
+  ]
+}
+```
+
+`DriveApp` cannot use a narrow Drive permission, so the TSV export uses the Drive API (`Drive.Files`) instead. That API can create the export folder while only being allowed to see files this script creates. The other tools only read and edit the sheet the script is bound to.
 
 ### FAIReSheets Tools menu
 
@@ -210,6 +246,13 @@ Anything you do **not** list stays where it is, after the listed fields. A name 
 If the sheet has merged cells, reorder is skipped for that sheet and the merged ranges are highlighted yellow. Unmerge them and run the menu item again.
 
 ```javascript
+/**
+ * @OnlyCurrentDoc
+ *
+ * Reads and edits only the Google Sheet this script is bound to.
+ * TSV export creates a folder with Drive.Files so the script does not need access to the rest of Drive.
+ * The permissions are set in appsscript.json.
+ */
 const REFERENCE_SHEETS = ["README", "Drop-down values", "checklist"];
 const REQ_COLORS = { M: "#E26B0A", HR: "#FFCC00", R: "#FFFF99", O: "#CCFF99" };
 const TARGETED_SECTIONS = ["Targeted assay detection"];
@@ -548,11 +591,34 @@ function exportSheetsAsTsv() {
   );
 }
 
+function tsvSetupHelp_() {
+  return [
+    "This download needs one setup step. The other tools work without it.",
+    "",
+    "Extensions → Apps Script.",
+    "Project Settings (the gear) → check Show \"appsscript.json\" manifest file in editor.",
+    "Editor → appsscript.json. Replace it with the JSON block in the FAIReSheets README, under Adding the Google Apps Script. Keep timeZone if one is already there.",
+    "Save. Run Download sheets as TSVs again."
+  ].join("\n");
+}
+
 function exportSheetsAsTsv_(spreadsheet) {
   const spreadsheetName = spreadsheet.getName();
   const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd_HHmm");
   const folderName = spreadsheetName + "_TSVs_" + timestamp;
-  const folder = DriveApp.getRootFolder().createFolder(folderName);
+  if (typeof Drive === "undefined" || !Drive.Files) return tsvSetupHelp_();
+  let folderId;
+  try {
+    const folder = Drive.Files.create({
+      name: folderName,
+      mimeType: "application/vnd.google-apps.folder",
+      parents: ["root"]
+    });
+    folderId = folder && folder.id;
+  } catch (e) {
+    return tsvSetupHelp_() + "\n\nIf you already did that, Google said: " + e.message;
+  }
+  if (!folderId) return tsvSetupHelp_();
   const filesCreated = [];
   const errors = [];
   spreadsheet.getSheets().forEach(sheet => {
@@ -565,7 +631,14 @@ function exportSheetsAsTsv_(spreadsheet) {
       .map(row => row.map(cell => cell.toString().replace(/[\t\n]/g, " ")).join("\t"))
       .join("\n");
     try {
-      folder.createFile(fileName, tsvContent, MimeType.PLAIN_TEXT);
+      Drive.Files.create(
+        {
+          name: fileName,
+          mimeType: MimeType.PLAIN_TEXT,
+          parents: [folderId]
+        },
+        Utilities.newBlob(tsvContent, MimeType.PLAIN_TEXT, fileName)
+      );
       filesCreated.push(fileName);
     } catch (e) {
       errors.push(`Error for sheet "${sheetName}": ${e.message}`);
@@ -1909,7 +1982,7 @@ For submission to the [Ocean DNA Explorer](https://www.oceandnaexplorer.org/) an
 1.  After adding the Apps Script (see instructions above), a new menu will appear in your Google Sheet called **FAIReSheets Tools**.
 2.  Click **FAIReSheets Tools > Download sheets as TSVs**.
 3.  A dialog will ask you to continue. README, Drop-down values, and checklist are skipped.
-4.  Click Continue. The script creates a timestamped folder in My Drive (e.g., `FAIRe_NOAA_YourProject_20241112_TSVs_20241112_1430`) and saves the data sheets as TSV files there.
+4.  Click Continue. The script creates a timestamped folder in My Drive (e.g., `FAIRe_NOAA_YourProject_20241112_TSVs_20241112_1430`) and saves the data sheets as TSV files there. If the dialog says this download needs one setup step, follow it. That step is pasting `appsscript.json` from **Adding the Google Apps Script** above. The other tools work without it.
 
 This will download all your sheets as submission-ready TSV files. The Apps Script also provides helpful data validation features that run automatically when you edit your sheet, helping you catch common errors before submission.
 
